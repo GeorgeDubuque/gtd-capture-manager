@@ -1,21 +1,23 @@
 import { App, Editor, Vault, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, Setting, FileSystemAdapter, TFolder, TAbstractFile, TFile, TextComponent } from 'obsidian';
-import { FolderSuggest } from 'settings/file-suggest';
+import { FolderSuggest, FileSuggest } from 'settings/file-suggest';
 import { text } from 'stream/consumers';
 // Remember to rename these classes and interfaces!
 
 interface MyPluginSettings {
+	templatesFolderPath: string;
+	projectTemplatePath: string;
 	projectFolderPath: string;
+	referenceFolderPath: string;
 	captureFolderPath: string;
 }
 
 const DEFAULT_SETTINGS: MyPluginSettings = {
+	templatesFolderPath: '',
+	referenceFolderPath: '',
 	projectFolderPath: '',
+	projectTemplatePath: '',
 	captureFolderPath: ''
 }
-
-const PROJECT_TEMPLATE_PATH = "Utility/Templates/New note templates/Project.md"
-const PROJECTS_FOLDER_PATH = "01 Project Management/Projects/"
-
 
 export default class MyPlugin extends Plugin {
 	settings: MyPluginSettings;
@@ -23,15 +25,27 @@ export default class MyPlugin extends Plugin {
 	goToNextCapture(): boolean {
 
 		var captureFolder: TFolder | null = this.app.vault.getFolderByPath(this.settings.captureFolderPath);
-		console.log(captureFolder?.children);
-		captureFolder?.children.forEach((file) => {
+
+		if (captureFolder == null) {
+			new Notice("Capture folder not found. Please set in the settings.");
+			return false;
+		}
+
+		if (captureFolder.children.length == 0) {
+			new Notice("No more captures to file. Think of some new shit.");
+			return true;
+		}
+
+		// open the first file in the folder
+		captureFolder.children.forEach((file) => {
 			if (file instanceof TFile) {
 				this.app.workspace.getLeaf().openFile(file)
 				return true;
 			}
 		})
 
-		return true;
+		new Notice("No more captures to file. Think of some new shit.");
+		return false;
 	}
 
 	async getCaptureContents(captureFile: TFile): Promise<string> {
@@ -40,17 +54,18 @@ export default class MyPlugin extends Plugin {
 		if (captureFile) {
 			captureContents = await this.app.vault.read(captureFile)
 		} else {
+			new Notice("No file currently active please go to a capture file.");
 			throw new Error("No file currently active cannot read its contents.");
 		}
 
 		if (captureContents == "" || captureContents == null) {
+			new Notice("No capture in this file.");
 			throw new Error("Some sort of error reading the current capture.");
 		}
 
 		var captureText = captureContents.slice(captureContents.indexOf('-----') + 5)
 		return captureText;
 	}
-
 
 	async onload() {
 		await this.loadSettings();
@@ -78,8 +93,65 @@ export default class MyPlugin extends Plugin {
 		// this command assumes you are looking at a capture template file and then removes the
 		// header and creates a new project file then the project prompts take over
 		this.addCommand({
-			id: 'create-project-from-capture',
-			name: 'Create Project from Capture',
+			id: 'file-capture-as-reference',
+			name: 'File Capture as Reference',
+			editorCallback: async () => {
+
+				var captureFile = this.app.workspace.getActiveFile()
+				if (!captureFile) return;
+
+				var captureContents = await this.getCaptureContents(captureFile);
+
+				// prompt user for does this capture belong to an existing project
+				var isExistingReference = await ConfirmationModal.show(this.app, "Does this capture belong to an existing reference?");
+				console.log(isExistingReference);
+
+				if (isExistingReference) {
+					const referenceFolder: TFolder | null = this.app.vault.getFolderByPath(this.settings.referenceFolderPath);
+
+					//	list all of the project files to user and allow them to select one
+					const selectedFile = await FileSelectionModal.show(
+						this.app,
+						"Select a Reference",
+						this.settings.referenceFolderPath
+					);
+
+					if (selectedFile) {
+						this.app.vault.append(selectedFile, captureContents);
+						if (captureFile) this.app.vault.delete(captureFile);
+						// Do something with the file
+					} else {
+						console.log("No file selected");
+					}
+
+
+				} else {
+					//	continue creating new project file template
+					var fileName = "notset"
+
+					new TextInputModal(this.app, "Reference Name", async (text) => {
+						fileName = text + ".md"
+
+
+						var fileContents = captureContents
+
+						var newReferenceFile = await this.app.vault.create(this.settings.referenceFolderPath + "/" + fileName, fileContents)
+
+						var leaf = this.app.workspace.getLeaf();
+						await leaf.openFile(newReferenceFile);
+
+						if (captureFile) this.app.vault.delete(captureFile);
+					}).open();
+
+				}
+			}
+		});
+
+		// this command assumes you are looking at a capture template file and then removes the
+		// header and creates a new project file then the project prompts take over
+		this.addCommand({
+			id: 'file-capture-as-project',
+			name: 'File Capture as Project',
 			editorCallback: async () => {
 
 				var captureFile = this.app.workspace.getActiveFile()
@@ -117,20 +189,19 @@ export default class MyPlugin extends Plugin {
 
 				} else {
 					//	continue creating new project file template
-
 					var fileName = "notset"
 
 					new TextInputModal(this.app, "Project Name", async (text) => {
 						fileName = text + ".md"
 
-						var projectTemplate: TFile | null = this.app.vault.getFileByPath(PROJECT_TEMPLATE_PATH)
+						var projectTemplate: TFile | null = this.app.vault.getFileByPath(this.settings.projectTemplatePath)
 
 						if (projectTemplate != null) {
 
 							var fileContents = await this.app.vault.read(projectTemplate)
 							fileContents += captureContents
 
-							var newProjectFile = await this.app.vault.create(PROJECTS_FOLDER_PATH + fileName, fileContents)
+							var newProjectFile = await this.app.vault.create(this.settings.projectFolderPath + "/" + fileName, fileContents)
 
 							var leaf = this.app.workspace.getLeaf();
 							await leaf.openFile(newProjectFile);
@@ -140,10 +211,6 @@ export default class MyPlugin extends Plugin {
 					}).open();
 
 				}
-
-				//
-
-
 			}
 		});
 
@@ -571,7 +638,36 @@ class SampleSettingTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl } = this;
 
+		console.log(this.plugin.settings.templatesFolderPath)
+
 		containerEl.empty();
+		new Setting(this.containerEl)
+			.setName('Project Template Path')
+			.addSearch((cb) => {
+				new FileSuggest(
+					cb.inputEl,
+					this.plugin,
+					this.plugin.settings.templatesFolderPath
+				);
+				cb.setPlaceholder("Example: folder1/template_file")
+					.setValue(this.plugin.settings.projectTemplatePath)
+					.onChange(async (template) => {
+						this.plugin.settings.projectTemplatePath = template.trim();
+						await this.plugin.saveSettings();
+					});
+			})
+
+		new Setting(this.containerEl)
+			.setName('Templates Folder Path')
+			.addSearch((cb) => {
+				new FolderSuggest(this.app, cb.inputEl);
+				cb.setPlaceholder('Folder')
+					.setValue(this.plugin.settings.templatesFolderPath)
+					.onChange(async (newFolder) => {
+						this.plugin.settings.templatesFolderPath = newFolder.trim();
+						await this.plugin.saveSettings();
+					});
+			})
 
 		new Setting(this.containerEl)
 			.setName('Project Folder Path')
@@ -593,6 +689,18 @@ class SampleSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.captureFolderPath)
 					.onChange(async (newFolder) => {
 						this.plugin.settings.captureFolderPath = newFolder.trim();
+						await this.plugin.saveSettings();
+					});
+			})
+
+		new Setting(this.containerEl)
+			.setName('Reference Folder Path')
+			.addSearch((cb) => {
+				new FolderSuggest(this.app, cb.inputEl);
+				cb.setPlaceholder('Folder')
+					.setValue(this.plugin.settings.referenceFolderPath)
+					.onChange(async (newFolder) => {
+						this.plugin.settings.referenceFolderPath = newFolder.trim();
 						await this.plugin.saveSettings();
 					});
 			})
